@@ -6,6 +6,7 @@ import ShareManager from "@/components/ShareManager";
 import ProfileColorPicker from "@/components/ProfileColorPicker";
 import { CalendarProvider } from "@/components/calendar/CalendarContext";
 import CalendarWrapper from "@/components/calendar/CalendarWrapper";
+import Link from "next/link";
 
 export default async function Home({
     searchParams,
@@ -83,7 +84,7 @@ export default async function Home({
         .from("profiles")
         .select("color")
         .eq("id", user.id)
-        .single();
+        .maybeSingle();
 
     // Determine the color of the user being viewed
     let viewingUserColor = userProfile?.color || "#3b82f6"; // Default blue
@@ -111,6 +112,9 @@ export default async function Home({
                     <div className="flex items-center gap-2">
                         {isViewingOwn && <ShareManager sharedUsers={sharedWith || []} />}
                         {isViewingOwn && <ProfileColorPicker initialColor={userProfile?.color || "#3b82f6"} />}
+                        <Link href="/dashboard">
+                            <Button variant="ghost" size="sm">Dashboard</Button>
+                        </Link>
                         <form action="/auth/signout" method="post">
                             <Button variant="ghost" size="sm">Sign out</Button>
                         </form>

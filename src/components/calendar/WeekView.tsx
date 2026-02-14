@@ -108,7 +108,7 @@ export default function WeekView({ blocks, onBlockClick, onSlotClick }: WeekView
                                         return (
                                             <div
                                                 key={block.id}
-                                                className="absolute left-0 right-0 px-1 pointer-events-auto"
+                                                className="absolute left-0 right-0 px-1 pointer-events-auto z-10 hover:z-30 group"
                                                 style={{
                                                     top: `${top}%`,
                                                     height: `${height}%`,
@@ -120,15 +120,21 @@ export default function WeekView({ blocks, onBlockClick, onSlotClick }: WeekView
                                             >
                                                 <div
                                                     className={cn(
-                                                        "h-full rounded text-xs p-1 overflow-hidden transition-all hover:brightness-95 cursor-pointer shadow-sm border border-white/20",
+                                                        "h-full rounded text-xs overflow-hidden transition-all hover:brightness-95 cursor-pointer shadow-sm border border-white/20",
+                                                        durationHours < 1 ? "p-0.5 leading-tight" : "p-1",
+                                                        "group-hover:absolute group-hover:top-0 group-hover:left-0 group-hover:right-0 group-hover:h-auto group-hover:min-h-full group-hover:shadow-lg group-hover:z-50 group-hover:p-2",
                                                         block.is_completed && "opacity-60 grayscale"
                                                     )}
                                                     style={{ backgroundColor: block.color || "blue" }}
                                                 >
-                                                    <div className="font-semibold text-white truncate px-0.5">
+                                                    <div className="font-semibold text-white truncate px-0.5 group-hover:whitespace-normal group-hover:overflow-visible">
+                                                        {block.is_money_making && <span className="mr-1 text-green-300">💰</span>}
                                                         {block.title}
                                                     </div>
-                                                    <div className="text-white/80 text-[10px] truncate px-0.5">
+                                                    <div className={cn(
+                                                        "text-white/80 text-[10px] truncate px-0.5",
+                                                        durationHours < 0.5 && "hidden group-hover:block"
+                                                    )}>
                                                         {format(start, "h:mm a")} - {format(end, "h:mm a")}
                                                     </div>
                                                 </div>

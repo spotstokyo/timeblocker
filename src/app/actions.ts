@@ -24,13 +24,15 @@ export async function addTimeBlock(formData: FormData) {
     const description = formData.get("description") as string;
     // const color = formData.get("color") as string; // Legacy
     const labelId = formData.get("label_id") as string;
+    const isMoneyMaking = formData.get("is_money_making") === "true";
+    const hourlyRate = parseInt(formData.get("hourly_rate") as string) || 0;
 
     const isRecurring = formData.get("is_recurring") === "true";
 
     // Resolve color from label if exists
     let color = "blue"; // Default
     if (labelId && labelId !== "none") {
-        const { data: label } = await supabase.from("labels").select("color").eq("id", labelId).single();
+        const { data: label } = await supabase.from("labels").select("color").eq("id", labelId).maybeSingle();
         if (label) color = label.color;
     }
 
@@ -57,6 +59,7 @@ export async function addTimeBlock(formData: FormData) {
 
         // Generate start dates
         const dates = generateRecurrenceDates(start, options);
+        const recurrenceRule = JSON.stringify(options);
 
         dates.forEach(date => {
             // Keep the time from original start
@@ -73,8 +76,11 @@ export async function addTimeBlock(formData: FormData) {
                 color,
                 label_id: labelId !== "none" ? labelId : null,
                 is_completed: false,
+                is_money_making: isMoneyMaking,
+                hourly_rate: isMoneyMaking ? hourlyRate : 0, // Save wage
                 is_recurring: true,
-                recurrence_group_id: recurrenceGroupId
+                recurrence_group_id: recurrenceGroupId,
+                recurrence_rule: recurrenceRule
             });
         });
     } else {
@@ -87,6 +93,8 @@ export async function addTimeBlock(formData: FormData) {
             color,
             label_id: labelId !== "none" ? labelId : null,
             is_completed: false,
+            is_money_making: isMoneyMaking,
+            hourly_rate: isMoneyMaking ? hourlyRate : 0, // Save wage
         });
     }
 
@@ -119,42 +127,124 @@ export async function updateTimeBlock(id: string, formData: FormData) {
     const endTimeStr = formData.get("end_time") as string;
     const description = formData.get("description") as string;
     const labelId = formData.get("label_id") as string;
+    const updateMode = formData.get("update_mode") as "single" | "future" | "all" | undefined;
 
     // Resolve color from label if exists
     let color = "blue"; // Default
     if (labelId && labelId !== "none") {
-        const { data: label } = await supabase.from("labels").select("color").eq("id", labelId).single();
+        const { data: label } = await supabase.from("labels").select("color").eq("id", labelId).maybeSingle();
         if (label) color = label.color;
     }
 
     const isRecurring = formData.get("is_recurring") === "true";
+    const isMoneyMaking = formData.get("is_money_making") === "true";
+    const hourlyRate = parseInt(formData.get("hourly_rate") as string) || 0;
 
     const start = new Date(startTimeStr);
     const end = new Date(endTimeStr);
     const duration = differenceInMinutes(end, start);
 
-    const updateData: any = {
-        title,
-        start_time: start.toISOString(),
-        end_time: end.toISOString(),
-        description,
-        color,
-        label_id: labelId !== "none" ? labelId : null,
-        is_recurring: isRecurring,
-    };
+    // Fetch the original block first to know its recurrence group
+    const { data: originalBlock } = await supabase
+        .from("time_blocks")
+        .select("*")
+        .eq("id", id)
+        .single();
 
-    let recurrenceGroupId: string | null = null;
+    if (!originalBlock) {
+        throw new Error("Original block not found");
+    }
 
-    if (isRecurring) {
-        recurrenceGroupId = crypto.randomUUID();
-        updateData.recurrence_group_id = recurrenceGroupId;
+    const recurrenceGroupId = originalBlock.recurrence_group_id;
 
+    // --- Scenario 1: Not recurring or specific "Single" update (Break chain) ---
+    if (!isRecurring || !recurrenceGroupId || updateMode === "single") {
+        const updateData: any = {
+            title,
+            start_time: start.toISOString(),
+            end_time: end.toISOString(),
+            description,
+            color,
+            label_id: labelId !== "none" ? labelId : null,
+            is_recurring: false, // Detach from recurrence if it was part of one
+            recurrence_group_id: null, // Detach
+            is_money_making: isMoneyMaking,
+            hourly_rate: isMoneyMaking ? hourlyRate : 0,
+        };
+
+        // If the USER explicitly set is_recurring=true in the form for a SINGLE update, 
+        // they effectively want to start a NEW series from this single block? 
+        // Or if they edited a recurring block and said "Single", they usually just want an exception.
+        // For simplicity: "Single" means "Make this an exception/non-recurring".
+        // If they want to start a NEW series, they should probably delete and create new? 
+        // Or we can support "Future" which does that.
+
+        // If the user *checked* recurring but selected *single*, it's ambiguous. 
+        // Let's assume "Single" implies breaking the link. The form usually forces "Future" or "All" to keep recurrence?
+        // Actually, if I edit a recurring event and uncheck "Recurring", I expect "All" or "Future" to stop recurrence.
+        // If I check "Recurring", I expect to update the rule.
+
+        // Implementation decision: "Single" always detaches.
+        const { error } = await supabase.from("time_blocks").update(updateData).eq("id", id).eq("user_id", user.id);
+        if (error) throw error;
+        revalidatePath("/");
+        return { success: true };
+    }
+
+    // --- Scenario 2: Future or All (Bulk Update) ---
+    if (updateMode === "future" || updateMode === "all") {
+        let seriesStart = start;
+        let newRecurrenceGroupId = recurrenceGroupId; // Keep ID for "All", New ID for "Future"?
+
+        // 1. Identify which blocks to delete
+        let deleteFilter = supabase.from("time_blocks").delete().eq("recurrence_group_id", recurrenceGroupId).eq("user_id", user.id);
+
+        if (updateMode === "future") {
+            // Delete this and future
+            deleteFilter = deleteFilter.gte("start_time", originalBlock.start_time); // Use original start to find matches
+
+            // For future, we start a NEW series
+            newRecurrenceGroupId = crypto.randomUUID();
+            seriesStart = start; // The new series starts at the user's selected Time
+        } else {
+            // "All" - Delete EVERYTHING in group
+            // We need to find the *original* start time of the series to preserve the "anchor" 
+            // if we want to keep the schedule aligned?
+            // Actually, if the user moves "9am" to "10am", they want the whole series moved.
+            // So we should find the earliest block, calculate the shift?
+            // Simpler: Just re-generate from the *earliest block's date* but with NEW start TIME.
+
+            // Fetch earliest block in group
+            const { data: earliestBlock } = await supabase
+                .from("time_blocks")
+                .select("start_time")
+                .eq("recurrence_group_id", recurrenceGroupId)
+                .order("start_time", { ascending: true })
+                .limit(1)
+                .single();
+
+            if (earliestBlock) {
+                const earliestDate = new Date(earliestBlock.start_time);
+                // We want to keep the DATE of the earliest block, but use the TIME from the edited form `start`.
+                seriesStart = new Date(earliestDate);
+                seriesStart.setHours(start.getHours(), start.getMinutes());
+            } else {
+                seriesStart = start; // Fallback
+            }
+        }
+
+        // Execute Delete
+        const { error: deleteError } = await deleteFilter;
+        if (deleteError) {
+            console.error("Error deleting old blocks:", deleteError);
+            throw new Error("Failed to delete old blocks for update");
+        }
+
+        // 2. Re-generate Series
         const frequency = formData.get("recurrence_frequency") as "DAILY" | "WEEKLY" | "MONTHLY";
         const interval = parseInt(formData.get("recurrence_interval") as string) || 1;
         const untilStr = formData.get("recurrence_until") as string;
         const weekdaysStr = formData.get("recurrence_weekdays") as string;
-        // Clean up logic: If this block was part of an OLD group, strictly speaking we should maybe detach it?
-        // For now, we just overwrite the group ID, effectively starting a new series from here.
 
         const options: RecurrenceOptions = {
             frequency: frequency,
@@ -164,13 +254,11 @@ export async function updateTimeBlock(id: string, formData: FormData) {
             byWeekday: weekdaysStr ? JSON.parse(weekdaysStr) : undefined
         };
 
-        const dates = generateRecurrenceDates(start, options);
-
-        // Remove the first date because that is THIS block (which we are updating)
-        const datesOnward = dates.slice(1);
+        const dates = generateRecurrenceDates(seriesStart, options);
+        const recurrenceRule = JSON.stringify(options);
 
         const blocksToInsert: any[] = [];
-        datesOnward.forEach(date => {
+        dates.forEach(date => {
             const instanceStart = new Date(date);
             instanceStart.setHours(start.getHours(), start.getMinutes());
             const instanceEnd = addMinutes(instanceStart, duration);
@@ -184,26 +272,41 @@ export async function updateTimeBlock(id: string, formData: FormData) {
                 color,
                 label_id: labelId !== "none" ? labelId : null,
                 is_completed: false,
+                is_money_making: isMoneyMaking,
+                hourly_rate: isMoneyMaking ? hourlyRate : 0,
                 is_recurring: true,
-                recurrence_group_id: recurrenceGroupId
+                recurrence_group_id: newRecurrenceGroupId,
+                recurrence_rule: recurrenceRule
             });
         });
 
         if (blocksToInsert.length > 0) {
             const { error: insertError } = await supabase.from("time_blocks").insert(blocksToInsert);
             if (insertError) {
-                console.error("Error creating recurring instances:", insertError);
-                // We don't throw here to at least save the main update
+                console.error("Error re-inserting blocks:", insertError);
+                throw new Error("Failed to re-insert blocks");
             }
         }
+
+        revalidatePath("/");
+        return { success: true };
     }
 
+    // Fallback? Should not reach here if logic is covered above. 
+    // If updateMode is undefined but isRecurring is true? (Legacy) -> Treat as Single
+    const updateData: any = {
+        title,
+        start_time: start.toISOString(),
+        end_time: end.toISOString(),
+        description,
+        color,
+        label_id: labelId !== "none" ? labelId : null,
+        is_recurring: isRecurring,
+        is_money_making: isMoneyMaking,
+        hourly_rate: isMoneyMaking ? hourlyRate : 0,
+    };
     const { error } = await supabase.from("time_blocks").update(updateData).eq("id", id).eq("user_id", user.id);
-
-    if (error) {
-        console.error("Error updating time block:", error);
-        throw new Error("Failed to update time block");
-    }
+    if (error) throw error;
 
     revalidatePath("/");
     return { success: true };

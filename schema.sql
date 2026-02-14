@@ -29,7 +29,11 @@ create table time_blocks (
   end_time timestamp with time zone not null,
   color text default 'blue',
   description text,
+  is_money_making boolean default false,
   is_completed boolean default false,
+  is_recurring boolean default false,
+  recurrence_group_id uuid,
+  recurrence_rule text,
   created_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
 
